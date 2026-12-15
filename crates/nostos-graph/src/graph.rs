@@ -1,57 +1,23 @@
-//! [`Graph`] ── node 集合 + routing + boundary。 `impl Node for Graph` で自己入れ子する。
+//! [`Graph`] ── node 集合 + [`Topology`]。 `impl Node for Graph` で自己入れ子する。
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use nostos::{Outcome, Voyage};
 
 use crate::node::Node;
-
-/// graph 内の node を指す id (= `Graph` の node 配列の index)。
-pub type NodeId = usize;
-
-/// `OneWay` を出した node の拡散 policy (ADR-0008)。
-///
-/// `Voyage::OneWay(payload)` を受けた評価器が、 その payload を graph 構造へ
-/// さらに伝播させるか否かを決める。 payload は core (`Voyage`) の責務、
-/// 伝播 (spread) は graph topology の責務 ── 本型がその境界。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Spread {
-    /// fan-out ── payload を全近傍 node へ broadcast (空間の再帰)。
-    Ok,
-    /// sink ── その node で消費、 伝播しない。
-    Ng,
-}
-
-/// graph 評価の構造的エラー (graph 構築の不整合を表す)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GraphError {
-    /// 非 exit node が `Done` を出したが、 下流への route が無い。
-    DanglingDone(NodeId),
-    /// work-list が尽きたが exit node の terminal に到達しなかった
-    /// (例: 非 exit node が `OneWay` の sink で終わった)。
-    ExitUnreached,
-}
-
-/// node ごとの routing 設定。
-struct Routing {
-    /// `RoundTrip(Done)` の行き先 (非 exit node 用)。
-    done: Option<NodeId>,
-    /// `RoundTrip(Failed)` の行き先。 無ければ graph 全体が `Failed` で終端する。
-    failed: Option<NodeId>,
-    /// `OneWay` の拡散 policy。
-    spread: Spread,
-    /// `Spread::Ok` での fan-out 先。
-    neighbors: Vec<NodeId>,
-}
+use crate::topology::{Checkpoint, Cursor, GraphError, NodeId, Spread, Topology, Transition};
 
 /// `nostos` primitive を node とする有向グラフ。
 ///
-/// node = [`Node`]、 edge = [`Voyage`] routing。 `Done` は下流 node へ、 `Reborn` は
-/// self-loop (時間の再帰)、 `Failed` は failed route または graph 終端へ、
-/// `OneWay` は [`Spread`] policy に従い fan-out (空間の再帰) または sink。
+/// node = [`Node`]、 edge = [`Voyage`] routing。 routing は [`Topology`] が持ち、
+/// `Graph` は [`Topology::step`] を work-list で回す runner (ADR-0014)。
+/// `Done` は下流 node か出口へ、 `Reborn` は self-loop (時間の再帰、 ceiling で一時停止)、
+/// `Failed` は failed route または graph 終端へ、 `OneWay` は [`Spread`] policy に従い
+/// fan-out (空間の再帰) または sink。
 ///
-/// [`Graph`] 自身が [`Node`] を実装する ([`Graph::evaluate`]) ため、 `Graph` を別の
-/// `Graph` の node として畳める ── graph が graph に入れ子する (深さの再帰、 ADR-0005 D6)。
+/// [`Graph`] 自身が [`Node`] を実装するため、 `Graph` を別の `Graph` の node として
+/// 畳める ── graph が graph に入れ子する (深さの再帰、 ADR-0005 D6)。
 ///
 /// # Examples
 ///
@@ -74,9 +40,7 @@ struct Routing {
 /// ```
 pub struct Graph<V> {
     nodes: Vec<Box<dyn Node<V>>>,
-    routes: Vec<Routing>,
-    entry: NodeId,
-    exit: NodeId,
+    topology: Topology,
 }
 
 impl<V> Graph<V> {
@@ -85,110 +49,103 @@ impl<V> Graph<V> {
     pub fn new() -> Self {
         Graph {
             nodes: Vec::new(),
-            routes: Vec::new(),
-            entry: 0,
-            exit: 0,
+            topology: Topology::new(),
         }
+    }
+
+    /// routing を持つ [`Topology`]。
+    pub fn topology(&self) -> &Topology {
+        &self.topology
     }
 
     /// node を追加し、 その [`NodeId`] を返す。
     pub fn add_node(&mut self, node: Box<dyn Node<V>>) -> NodeId {
-        let id = self.nodes.len();
         self.nodes.push(node);
-        self.routes.push(Routing {
-            done: None,
-            failed: None,
-            spread: Spread::Ng,
-            neighbors: Vec::new(),
-        });
-        id
+        self.topology.add_node()
     }
 
-    /// `from` node が `Done` を出した時の行き先を `to` に設定する。
+    /// [`Topology::route_done`]。
     pub fn route_done(&mut self, from: NodeId, to: NodeId) {
-        self.routes[from].done = Some(to);
+        self.topology.route_done(from, to);
     }
 
-    /// `from` node が `Failed` を出した時の行き先を `to` に設定する。
+    /// [`Topology::route_failed`]。
     pub fn route_failed(&mut self, from: NodeId, to: NodeId) {
-        self.routes[from].failed = Some(to);
+        self.topology.route_failed(from, to);
     }
 
-    /// `node` が `OneWay` を出した時の拡散 policy を設定する (既定は [`Spread::Ng`])。
+    /// [`Topology::set_spread`]。
     pub fn set_spread(&mut self, node: NodeId, spread: Spread) {
-        self.routes[node].spread = spread;
+        self.topology.set_spread(node, spread);
     }
 
-    /// `from` node の `Spread::Ok` fan-out 先に `to` を追加する。
+    /// [`Topology::add_neighbor`]。
     pub fn add_neighbor(&mut self, from: NodeId, to: NodeId) {
-        self.routes[from].neighbors.push(to);
+        self.topology.add_neighbor(from, to);
     }
 
-    /// entry node (評価の起点) を設定する。
+    /// [`Topology::set_max_rounds`]。
+    pub fn set_max_rounds(&mut self, node: NodeId, max_rounds: NonZeroU32) {
+        self.topology.set_max_rounds(node, max_rounds);
+    }
+
+    /// [`Topology::set_entry`]。
     pub fn set_entry(&mut self, id: NodeId) {
-        self.entry = id;
+        self.topology.set_entry(id);
     }
 
-    /// exit node (評価の終点) を設定する。 exit node の terminal が graph 全体の出力。
+    /// [`Topology::set_exit`] ── 複数の exit node を持てる。
     pub fn set_exit(&mut self, id: NodeId) {
-        self.exit = id;
+        self.topology.set_exit(id);
     }
 
-    /// graph を `input` から評価し、 終端の [`Voyage`] を返す。
+    /// graph を `input` から評価し、 終端または一時停止の [`Voyage`] を返す。
     ///
-    /// push 型 work-list で駆動する ── node を `drive` → `Voyage` で routing →
-    /// 行き先 node を work-list へ。 exit node が terminal を出した時点で停止し、
-    /// その `Voyage` が graph 全体の出力になる。 構造的不整合は [`GraphError`]。
+    /// 最初の [`Transition::Halted`] で止まる。 ceiling 到達は
+    /// `RoundTrip(Reborn(Checkpoint))` で返り、 [`resume`](Graph::resume) で続きを駆動できる。
+    /// 構造的不整合は [`GraphError`]。
     ///
     /// `OneWay` の `Spread::Ok` fan-out は payload を複数 node へ複製するため、
     /// `V: Clone` を要する。
-    pub fn evaluate(&self, input: V) -> Result<Voyage<V, V, V>, GraphError>
+    pub fn evaluate(&self, input: V) -> Result<Voyage<V, Checkpoint<V>, V>, GraphError>
     where
         V: Clone,
     {
-        let mut worklist: Vec<(NodeId, V)> = Vec::new();
-        worklist.push((self.entry, input));
+        self.run(self.topology.entry_cursor(), input)
+    }
 
-        while let Some((id, value)) = worklist.pop() {
-            match self.nodes[id].drive(value) {
-                Voyage::RoundTrip(Outcome::Done(v)) => {
-                    if id == self.exit {
-                        return Ok(Voyage::RoundTrip(Outcome::Done(v)));
-                    }
-                    match self.routes[id].done {
-                        Some(target) => worklist.push((target, v)),
-                        None => return Err(GraphError::DanglingDone(id)),
-                    }
-                }
-                Voyage::RoundTrip(Outcome::Reborn(v)) => {
-                    // self-loop ── 時間の再帰 (ADR-0005 D5)。
-                    worklist.push((id, v));
-                }
-                Voyage::RoundTrip(Outcome::Failed(v)) => {
-                    if id == self.exit {
-                        return Ok(Voyage::RoundTrip(Outcome::Failed(v)));
-                    }
-                    match self.routes[id].failed {
-                        Some(target) => worklist.push((target, v)),
-                        // route が無ければ graph 全体が Failed で終端。
-                        None => return Ok(Voyage::RoundTrip(Outcome::Failed(v))),
-                    }
-                }
-                Voyage::OneWay(v) => {
-                    if id == self.exit {
-                        return Ok(Voyage::OneWay(v));
-                    }
-                    match self.routes[id].spread {
-                        // fan-out ── payload を全近傍へ broadcast (空間の再帰)。
-                        Spread::Ok => {
-                            for &neighbor in &self.routes[id].neighbors {
-                                worklist.push((neighbor, v.clone()));
-                            }
-                        }
-                        // sink ── payload は消費され、 伝播しない。
-                        Spread::Ng => {}
+    /// 一時停止した `checkpoint` から、 ceiling を `extra_rounds` 延長して再開する。
+    pub fn resume(
+        &self,
+        checkpoint: Checkpoint<V>,
+        extra_rounds: NonZeroU32,
+    ) -> Result<Voyage<V, Checkpoint<V>, V>, GraphError>
+    where
+        V: Clone,
+    {
+        let (cursor, input) = checkpoint.resume(extra_rounds);
+        self.run(cursor, input)
+    }
+
+    /// push 型 work-list ── node を `drive` し、 [`Topology::step`] の遷移に従う。
+    fn run(&self, cursor: Cursor, input: V) -> Result<Voyage<V, Checkpoint<V>, V>, GraphError>
+    where
+        V: Clone,
+    {
+        let mut worklist: Vec<(Cursor, V)> = Vec::new();
+        worklist.push((cursor, input));
+
+        while let Some((cursor, value)) = worklist.pop() {
+            let voyage = self.nodes[cursor.node].drive(value);
+            match self.topology.step(cursor, voyage)? {
+                Transition::Next { cursor, input } => worklist.push((cursor, input)),
+                Transition::FanOut { targets, payload } => {
+                    for target in targets {
+                        worklist.push((target, payload.clone()));
                     }
                 }
+                Transition::Sink => {}
+                Transition::Halted(voyage) => return Ok(voyage),
             }
         }
         Err(GraphError::ExitUnreached)
@@ -203,12 +160,18 @@ impl<V> Default for Graph<V> {
 
 /// `Graph` 自身が [`Node`] ── graph を別の graph の node として畳める (ADR-0005 D6)。
 ///
+/// 一時停止 `Reborn(Checkpoint)` は `Reborn(checkpoint.value)` に畳まれる ──
+/// 外側 graph は self-loop として内側 graph を entry から再駆動する (ADR-0014 D5)。
 /// 構造的不整合 ([`GraphError`]) は graph 構築のバグであり、 ここでは panic する。
-/// 事前に検証したい場合は [`Graph::evaluate`] を直接使う。 `OneWay` fan-out のため
-/// `V: Clone` を要する。
+/// 事前に検証したい場合は [`Graph::evaluate`] を直接使う。
 impl<V: Clone> Node<V> for Graph<V> {
     fn drive(&self, input: V) -> Voyage<V, V, V> {
-        self.evaluate(input).expect("malformed graph")
+        match self.evaluate(input).expect("malformed graph") {
+            Voyage::RoundTrip(Outcome::Done(v)) => Voyage::RoundTrip(Outcome::Done(v)),
+            Voyage::RoundTrip(Outcome::Reborn(cp)) => Voyage::RoundTrip(Outcome::Reborn(cp.value)),
+            Voyage::RoundTrip(Outcome::Failed(v)) => Voyage::RoundTrip(Outcome::Failed(v)),
+            Voyage::OneWay(v) => Voyage::OneWay(v),
+        }
     }
 }
 
@@ -370,6 +333,77 @@ mod tests {
         g.set_exit(b);
         // a は Done を出すが done route が無い、 かつ a != exit。
         assert_eq!(g.evaluate(5), Err(GraphError::DanglingDone(a)));
+    }
+
+    #[test]
+    fn reborn_pauses_at_ceiling_with_checkpoint() {
+        let mut g: Graph<i32> = Graph::new();
+        let n = g.add_node(Box::new(CountTo { limit: 10 }));
+        g.set_max_rounds(n, NonZeroU32::new(3).unwrap());
+        g.set_entry(n);
+        g.set_exit(n);
+        // round 1: 0→1, round 2: 1→2, round 3: 2→3 で ceiling ── Reborn(3) で一時停止。
+        let paused = g.evaluate(0);
+        let expected = Checkpoint {
+            cursor: Cursor {
+                node: n,
+                round: 3,
+                ceiling: Some(3),
+            },
+            value: 3,
+        };
+        assert_eq!(paused, Ok(Voyage::RoundTrip(Outcome::Reborn(expected))));
+    }
+
+    #[test]
+    fn resume_continues_from_checkpoint() {
+        let mut g: Graph<i32> = Graph::new();
+        let n = g.add_node(Box::new(CountTo { limit: 10 }));
+        g.set_max_rounds(n, NonZeroU32::new(3).unwrap());
+        g.set_entry(n);
+        g.set_exit(n);
+        let Ok(Voyage::RoundTrip(Outcome::Reborn(cp))) = g.evaluate(0) else {
+            panic!("expected pause");
+        };
+        // 3 周延長 ── round 4..6 で 3→6、 再び一時停止。
+        let Ok(Voyage::RoundTrip(Outcome::Reborn(cp))) = g.resume(cp, NonZeroU32::new(3).unwrap())
+        else {
+            panic!("expected second pause");
+        };
+        assert_eq!(
+            (cp.cursor.round, cp.cursor.ceiling, cp.value),
+            (6, Some(6), 6)
+        );
+        // 十分延長すれば Done(10) まで駆動しきる。
+        assert_eq!(
+            g.resume(cp, NonZeroU32::new(10).unwrap()),
+            Ok(Voyage::RoundTrip(Outcome::Done(10)))
+        );
+    }
+
+    #[test]
+    fn multiple_exits_without_merge_node() {
+        // a が Failed → cleanup (exit) で終端。 本線 b も exit。
+        let mut g: Graph<i32> = Graph::new();
+        let a = g.add_node(Box::new(Fail));
+        let b = g.add_node(Box::new(Identity));
+        let cleanup = g.add_node(Box::new(Identity));
+        g.route_done(a, b);
+        g.route_failed(a, cleanup);
+        g.set_exit(b);
+        g.set_exit(cleanup);
+        g.set_entry(a);
+        assert_eq!(g.evaluate(2), Ok(Voyage::RoundTrip(Outcome::Done(2))));
+    }
+
+    #[test]
+    fn nested_pause_folds_to_reborn_value() {
+        let mut inner: Graph<i32> = Graph::new();
+        let i = inner.add_node(Box::new(CountTo { limit: 10 }));
+        inner.set_max_rounds(i, NonZeroU32::new(2).unwrap());
+        inner.set_entry(i);
+        inner.set_exit(i);
+        assert_eq!(inner.drive(0), Voyage::RoundTrip(Outcome::Reborn(2)));
     }
 
     #[test]
