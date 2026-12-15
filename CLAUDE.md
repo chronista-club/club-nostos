@@ -12,7 +12,7 @@
 
 ADR-0001 が 5 axes を framing。 A/B/C/D 実装済み:
 ADR-0002 (Outcome) / 0003 (loop driver) / 0004 (Bracket・Driver) が core (`club-nostos`)、
-ADR-0005/0007 (graph substrate) + ADR-0008 が `club-nostos-graph` crate。
+ADR-0005/0007 (graph substrate) + ADR-0008 + ADR-0014 (Topology / bounded Reborn) が `club-nostos-graph` crate。
 5 axes 外に ADR-0006 (Voyage = 往相 + 還相 の頂点型)。
 残るは Axis E (CGP integration、 別 crate 想定)。
 新しい設計判断は `docs/adr/` に記録してから着手する。
@@ -37,10 +37,10 @@ ADR-0005/0007 (graph substrate) + ADR-0008 が `club-nostos-graph` crate。
 - **Bracket** — `enter` / Active / `exit` の lifecycle primitive (`club-nostos`)
 - **Outcome ADT** — `Done(O)` / `Reborn(I)` / `Failed(E)` の帰還三相 / **Voyage** — `OneWay` (往相) を足した頂点型
 - **lifecycle ↔ loop dual view** — `drive` / `Driver`
-- **graph 同型 substrate** — `club-nostos-graph` (`Node` / `Graph`、 再帰三軸 時間/空間/深さ)
+- **graph 同型 substrate** — `club-nostos-graph` (`Node` / `Graph` / `Topology`、 再帰三軸 時間/空間/深さ)
 - CGP-style component composition — 後続 (Axis E)
 
-詳細と設計 axes は [`docs/adr/`](docs/adr/) (ADR-0001〜0008)。
+詳細と設計 axes は [`docs/adr/`](docs/adr/) (ADR-0001〜0014、 0010 は予約枠)。
 
 ## テスト
 
