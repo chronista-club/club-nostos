@@ -55,9 +55,14 @@ pub enum Transition<V> {
 }
 ```
 
-「node `cursor` がこの `voyage` を出した。 次は何か」 だけを答える。 `dyn` も closure も
-持たない純粋関数なので、 [ADR-0013](0013-rust-to-lean.md) の Charon + Aeneas 抽出証明に
-そのまま載せられる (証明自体は後続)。
+「node `cursor` がこの `voyage` を出した。 次は何か」 だけを答える。
+
+判断は値 `V` に依存しない (値は運ばれるだけ)。 そこで判断を値なしの private 関数
+`route(cursor, phase: Phase) -> Result<Move, GraphError>` に閉じ、 `step` は値を載せ直す
+だけの包みにする (`Phase` = `Done | Reborn | Failed | OneWay`、
+`Move` = `Next(Cursor) | FanOut(Vec<Cursor>) | Sink | Halt`、 `Halt` は受けた相のまま停止)。
+`route` は `dyn` も closure も持たない純粋関数で、 [ADR-0013](0013-rust-to-lean.md) の
+Charon + Aeneas 抽出証明に載せている (`formal/aeneas/NostosGraphProof.lean`)。
 
 `Graph::evaluate` は `step` を work-list で回す薄い runner になり、 in-memory 評価と
 永続 FSM が **同じ routing 核**を共有する。
@@ -177,14 +182,16 @@ self-loop として内側 graph を entry から再駆動する ── cursor (�
 
 ## Open Questions (後続)
 
-1. **`Topology::step` の Lean 証明** ── ADR-0013 の手順で抽出し、 D3 の表と D4 の
-   ceiling 算術 (resume 後に `extra_rounds` 回だけ駆動される) を証明する
-2. **入れ子 graph の一時停止** ── 内側の `Checkpoint` を外側の `Checkpoint` に
+1. **入れ子 graph の一時停止** ── 内側の `Checkpoint` を外側の `Checkpoint` に
    入れ子で運ぶか (`Checkpoint` の再帰化)。 実需が出るまで D5 の畳み込みで足りる
-3. **fan-out 中の一時停止** ── 他の枝を破棄せず、 複数 checkpoint を返すか
+2. **fan-out 中の一時停止** ── 他の枝を破棄せず、 複数 checkpoint を返すか
 
 ## Status log
 
 - 2026-12-15: VP Lead (`agent@vantage-point`) と wire で `Cursor` / `Checkpoint` /
   `Transition` / `Route` の型を合意 (thread `01a277ef-3c09-7089-a6d1-48de4190b913`)。
   mako GO で accepted。 `FanOut` の行き先を `Vec<NodeId>` から `Vec<Cursor>` に寄せた (D2)。
+- 2026-12-23: 旧 OQ1 を解決。 判断を値なしの `route` に切り出し (D2)、 D3 の表と D4 の
+  ceiling 算術を Lean で証明 (14 定理 + 7 通りの mutation test)。 Lean 4.36 の do 記法が
+  `Voyage<V, V, V>` を分解できないこと、 Aeneas が closure / iterator / `Option::eq` /
+  `NonZeroU32` を公理として扱うことが切り出しの理由。

@@ -70,15 +70,25 @@ impl<V> Checkpoint<V> {
     /// 返る `Cursor` と値で停止した node を駆動すれば続きの周になる。
     /// 加算は飽和し、 panic しない。
     pub fn resume(self, extra_rounds: NonZeroU32) -> (Cursor, V) {
-        let cursor = Cursor {
-            node: self.cursor.node,
-            round: self.cursor.round.saturating_add(1),
-            ceiling: self
-                .cursor
-                .ceiling
-                .map(|c| c.saturating_add(extra_rounds.get())),
-        };
-        (cursor, self.value)
+        (self.cursor.resumed(extra_rounds.get()), self.value)
+    }
+}
+
+impl Cursor {
+    /// [`Checkpoint::resume`] の算術 ── `round + 1`、 ceiling を `extra_rounds` 延長。
+    ///
+    /// `NonZeroU32` を剥がした `u32` で受け、 Lean 抽出証明の対象にする (formal/aeneas)。
+    // `Option::map` + closure は Aeneas が公理として扱うため match で書く。
+    #[allow(clippy::manual_map)]
+    fn resumed(self, extra_rounds: u32) -> Cursor {
+        Cursor {
+            node: self.node,
+            round: self.round.saturating_add(1),
+            ceiling: match self.ceiling {
+                Some(c) => Some(c.saturating_add(extra_rounds)),
+                None => None,
+            },
+        }
     }
 }
 
@@ -107,6 +117,31 @@ pub enum Transition<V> {
     Halted(Voyage<V, Checkpoint<V>, V>),
 }
 
+/// node が出した [`Voyage`] の相 ── 値を剥がしたもの。
+///
+/// 遷移の判断は値に依存しない (値は運ばれるだけ)。 判断を値なしの
+/// [`Topology::route`] に閉じ、 Lean 抽出証明の対象にする (formal/aeneas)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Done,
+    Reborn,
+    Failed,
+    OneWay,
+}
+
+/// [`Topology::route`] の結果 ── [`Transition`] から値を剥がしたもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Move {
+    /// 単一 node へ。
+    Next(Cursor),
+    /// 全近傍へ。
+    FanOut(Vec<Cursor>),
+    /// 消費される。
+    Sink,
+    /// 受けた相のまま停止する (終端、 または Reborn の一時停止)。
+    Halt,
+}
+
 /// node ごとの routing 設定。
 #[derive(Debug, Clone)]
 struct Routing {
@@ -118,8 +153,8 @@ struct Routing {
     spread: Spread,
     /// [`Spread::Ok`] での fan-out 先。
     neighbors: Vec<NodeId>,
-    /// node 入場時の ceiling。
-    max_rounds: Option<NonZeroU32>,
+    /// node 入場時の ceiling。 `NonZeroU32` は setter で剥がして持つ。
+    max_rounds: Option<u32>,
 }
 
 /// graph の routing table と entry ── node 実行を持たない純データ。
@@ -210,7 +245,7 @@ impl Topology {
 
     /// `node` の周回上限を設定する。 `max_rounds` 回目の `Reborn` で一時停止する。
     pub fn set_max_rounds(&mut self, node: NodeId, max_rounds: NonZeroU32) {
-        self.routes[node].max_rounds = Some(max_rounds);
+        self.routes[node].max_rounds = Some(max_rounds.get());
     }
 
     /// entry node (評価の起点) を設定する。
@@ -228,7 +263,7 @@ impl Topology {
         Cursor {
             node,
             round: 1,
-            ceiling: self.routes[node].max_rounds.map(NonZeroU32::get),
+            ceiling: self.routes[node].max_rounds,
         }
     }
 
@@ -238,52 +273,78 @@ impl Topology {
         cursor: Cursor,
         voyage: Voyage<V, V, V>,
     ) -> Result<Transition<V>, GraphError> {
-        let routing = &self.routes[cursor.node];
-        let exit = routing.done == Some(Route::Exit);
-        let next = |node: NodeId, input: V| Transition::Next {
-            cursor: self.enter(node),
-            input,
+        let (phase, value) = match voyage {
+            Voyage::RoundTrip(Outcome::Done(v)) => (Phase::Done, v),
+            Voyage::RoundTrip(Outcome::Reborn(v)) => (Phase::Reborn, v),
+            Voyage::RoundTrip(Outcome::Failed(v)) => (Phase::Failed, v),
+            Voyage::OneWay(v) => (Phase::OneWay, v),
         };
-        Ok(match voyage {
-            Voyage::RoundTrip(Outcome::Done(v)) => match routing.done {
-                Some(Route::Next(target)) => next(target, v),
-                Some(Route::Exit) => Transition::Halted(Voyage::RoundTrip(Outcome::Done(v))),
+        Ok(match self.route(cursor, phase)? {
+            Move::Next(cursor) => Transition::Next {
+                cursor,
+                input: value,
+            },
+            Move::FanOut(targets) => Transition::FanOut {
+                targets,
+                payload: value,
+            },
+            Move::Sink => Transition::Sink,
+            Move::Halt => Transition::Halted(match phase {
+                Phase::Done => Voyage::RoundTrip(Outcome::Done(value)),
+                // 第 4 相を作らず Reborn(Checkpoint) で一時停止 (D4)。
+                Phase::Reborn => Voyage::RoundTrip(Outcome::Reborn(Checkpoint { cursor, value })),
+                Phase::Failed => Voyage::RoundTrip(Outcome::Failed(value)),
+                Phase::OneWay => Voyage::OneWay(value),
+            }),
+        })
+    }
+
+    /// 遷移の判断 ── node `cursor` が `phase` を出した時、 次にどう動くか。
+    ///
+    /// Lean 抽出 (formal/aeneas) のため closure / iterator / `Option::eq` を避けて書く。
+    fn route(&self, cursor: Cursor, phase: Phase) -> Result<Move, GraphError> {
+        let routing = &self.routes[cursor.node];
+        Ok(match phase {
+            Phase::Done => match routing.done {
+                Some(Route::Next(target)) => Move::Next(self.enter(target)),
+                Some(Route::Exit) => Move::Halt,
                 None => return Err(GraphError::DanglingDone(cursor.node)),
             },
-            Voyage::RoundTrip(Outcome::Reborn(v)) => match cursor.ceiling {
-                // ceiling 到達 ── 第 4 相を作らず Reborn(Checkpoint) で一時停止 (D4)。
-                Some(ceiling) if cursor.round >= ceiling => {
-                    Transition::Halted(Voyage::RoundTrip(Outcome::Reborn(Checkpoint {
-                        cursor,
-                        value: v,
-                    })))
-                }
+            Phase::Reborn => match cursor.ceiling {
+                // ceiling 到達 ── 一時停止 (D4)。
+                Some(ceiling) if cursor.round >= ceiling => Move::Halt,
                 // self-loop ── 時間の再帰 (ADR-0005 D5)。
-                _ => Transition::Next {
-                    cursor: Cursor {
-                        round: cursor.round.saturating_add(1),
-                        ..cursor
-                    },
-                    input: v,
-                },
+                _ => Move::Next(Cursor {
+                    node: cursor.node,
+                    round: cursor.round.saturating_add(1),
+                    ceiling: cursor.ceiling,
+                }),
             },
-            Voyage::RoundTrip(Outcome::Failed(v)) => match routing.failed {
-                Some(target) => next(target, v),
+            Phase::Failed => match routing.failed {
+                Some(target) => Move::Next(self.enter(target)),
                 // route が無ければ graph 全体が Failed で終端。
-                None => Transition::Halted(Voyage::RoundTrip(Outcome::Failed(v))),
+                None => Move::Halt,
             },
             // exit node の OneWay は spread より優先して graph の出力。
-            Voyage::OneWay(v) if exit => Transition::Halted(Voyage::OneWay(v)),
-            Voyage::OneWay(v) => match routing.spread {
+            Phase::OneWay => match (&routing.done, routing.spread) {
+                (Some(Route::Exit), _) => Move::Halt,
                 // fan-out ── payload を全近傍へ broadcast (空間の再帰)。
-                Spread::Ok => Transition::FanOut {
-                    targets: routing.neighbors.iter().map(|&n| self.enter(n)).collect(),
-                    payload: v,
-                },
+                (_, Spread::Ok) => Move::FanOut(self.fan_out(&routing.neighbors)),
                 // sink ── payload は消費され、 伝播しない。
-                Spread::Ng => Transition::Sink,
+                (_, Spread::Ng) => Move::Sink,
             },
         })
+    }
+
+    /// fan-out 先それぞれへの入場 cursor。
+    fn fan_out(&self, neighbors: &[NodeId]) -> Vec<Cursor> {
+        let mut targets = Vec::with_capacity(neighbors.len());
+        let mut i = 0;
+        while i < neighbors.len() {
+            targets.push(self.enter(neighbors[i]));
+            i += 1;
+        }
+        targets
     }
 }
 
