@@ -132,11 +132,11 @@ jobs:
         working-directory: formal/aeneas
         run: lake exe cache get
 
-      - name: Prove current Rust and reject six mutations
+      - name: Prove current Rust and reject mutations
         run: bun formal/aeneas/check.ts --mutation-test
 
-      - name: Check generated definition and dependency lock are current
-        run: git diff --exit-code -- formal/aeneas/Nostos.lean formal/aeneas/lake-manifest.json
+      - name: Check generated definitions and dependency lock are current
+        run: git diff --exit-code -- formal/aeneas/Nostos.lean formal/aeneas/NostosGraph.lean formal/aeneas/lake-manifest.json
 
       - name: Upload mutation proof logs
         if: always()

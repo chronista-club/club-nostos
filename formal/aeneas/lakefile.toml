@@ -15,3 +15,11 @@ moreLeanArgs = ["-DwarningAsError=true"]
 [[lean_lib]]
 name = "Nostos"
 moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "NostosGraph"
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "NostosGraphProof"
+moreLeanArgs = ["-DwarningAsError=true"]

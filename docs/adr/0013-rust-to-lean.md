@@ -45,3 +45,6 @@ PRとmainへのpushで実ソースの再生成・6証明・6通りのmutation te
   各定理の公理を検査し、6通りの独立した Rust mutation で証明の失敗を確認する手順を追加。
 - 2026-11-21: ユーザーの依頼により、既存のRustテストを維持したままLean検証をCIに追加。
   Linux配布物の版とSHA-256を固定し、依存ビルドだけをキャッシュする。
+- 2026-12-23: 同じ手順で `nostos-graph` の `Topology::route` / `Cursor::resumed` を対象に追加
+  ([ADR-0014](0014-topology-step-and-bounded-rounds.md))。graph の生成定義は Aeneas の
+  `Vec`・整数モデルを通じて `Classical.choice` に依存するため、graph の定理に限り許可公理に加える。
