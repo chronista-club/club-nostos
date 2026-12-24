@@ -13,7 +13,7 @@
 //! lifecycle ↔ loop の dual view、 node graph editor との同型 substrate、
 //! CGP-style component composition を将来的に視野に入れます。
 //!
-//! ## Status — `v0.2.0`
+//! ## Status — `v0.3.0`
 //!
 //! [`Outcome`] ADT ([ADR-0002])、 loop driver [`drive`] / [`drive_bounded`] ([ADR-0003])、
 //! [`Bracket`] / [`Driver`] trait ([ADR-0004])、 [`Voyage`] 頂点型 ([ADR-0006]) を実装済み。

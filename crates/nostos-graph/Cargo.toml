@@ -19,4 +19,4 @@ name = "nostos_graph"
 path = "src/lib.rs"
 
 [dependencies]
-club-nostos = { path = "../nostos-core" }
+club-nostos = { path = "../nostos-core", version = "0.3.0" }

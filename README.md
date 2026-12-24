@@ -11,7 +11,7 @@ Bracket, lifecycle, and Outcome primitives for Rust. `#![no_std]`, zero dependen
 ```toml
 [dependencies]
 # crates.io package = `club-nostos`, Rust crate identifier = `nostos`
-club-nostos = "0.1"
+club-nostos = "0.3"
 ```
 
 ```rust
@@ -148,7 +148,7 @@ The three arms become the vocabulary of the operation: *retry*, *give up*, *got 
 | Crate | Description |
 |-------|-------------|
 | [`nostos-core`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-core) | Core primitives. Published on crates.io as `club-nostos`; Rust identifier `nostos`. `Outcome`, `drive` / `drive_bounded`, `Bracket` / `Driver`, `Voyage`. `#![no_std]`, no dependencies. |
-| [`nostos-graph`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-graph) | Graph substrate. Published as `club-nostos-graph`; identifier `nostos_graph`. A directed graph with `Bracket` nodes and `Voyage` edges — `Node` / `Graph` / `Spread` fan-out. |
+| [`nostos-graph`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-graph) | Graph substrate. Published as `club-nostos-graph`; identifier `nostos_graph`. A directed graph with `Bracket` nodes and `Voyage` edges — `Node` / `Graph` / `Spread` fan-out, and a pure one-step `Topology::step` with per-node round ceilings (pause / resume) whose routing is proved in Lean against the real Rust (`formal/aeneas`). |
 
 > **Naming.** Follows the chronista-club `club-` prefix convention: the prefix is on the published identifier (`club-nostos` on crates.io / GitHub), the lib name is the bare `nostos`. So you depend on `club-nostos` but write `use nostos::…`.
 

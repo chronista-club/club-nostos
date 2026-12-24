@@ -11,7 +11,7 @@ Rust のための bracket / lifecycle / Outcome primitive。 `#![no_std]`、 依
 ```toml
 [dependencies]
 # crates.io package = `club-nostos`、Rust crate identifier = `nostos`
-club-nostos = "0.1"
+club-nostos = "0.3"
 ```
 
 ```rust
@@ -148,7 +148,7 @@ let outcome = drive_bounded(0, 4, |attempt| match worktree_add() {
 | クレート | 説明 |
 |---------|------|
 | [`nostos-core`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-core) | コア primitive。 crates.io では `club-nostos` として公開、Rust identifier は `nostos`。 `Outcome`、`drive` / `drive_bounded`、`Bracket` / `Driver`、`Voyage`。 `#![no_std]`・依存ゼロ。 |
-| [`nostos-graph`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-graph) | graph substrate。 `club-nostos-graph` として公開、identifier は `nostos_graph`。 `Bracket` を node、 `Voyage` を edge とする有向グラフ ── `Node` / `Graph` / `Spread` fan-out。 |
+| [`nostos-graph`](https://github.com/chronista-club/club-nostos/tree/main/crates/nostos-graph) | graph substrate。 `club-nostos-graph` として公開、identifier は `nostos_graph`。 `Bracket` を node、 `Voyage` を edge とする有向グラフ ── `Node` / `Graph` / `Spread` fan-out。 node ごとの周回上限 (一時停止・再開) を持つ純粋 1-step 遷移 `Topology::step` の判断は、 実 Rust から Lean で証明している (`formal/aeneas`)。 |
 
 > **命名。** chronista-club の `club-` prefix 規約に従います。 prefix は公開識別子（crates.io / GitHub の `club-nostos`）に付き、 lib 名は bare `nostos`。 つまり依存には `club-nostos` と書き、 import は `use nostos::…` です。
 
